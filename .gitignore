@@ -1,5 +1,11 @@
-# Configuration (contains secrets)
+# Configuration (contains secrets), including local backups of it
 config.json
+config.json.*
+!config.json.example
+
+# Sync state, playlist backups and run history
+state/
+logs/
 
 # Logs
 *.log

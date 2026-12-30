@@ -4,39 +4,41 @@
   <img src="icon.svg" width="128" height="128" alt="Kodi2Plex Icon"/>
 </p>
 
-Sync a [Kodi Smart Playlist](https://kodi.wiki/view/Smart_playlists) to a [Plex](https://www.plex.tv/) Collection using fuzzy title matching.
+Keep [Kodi Smart Playlists](https://kodi.wiki/view/Smart_playlists) and [Plex](https://www.plex.tv/) Collections of TV shows in sync, one way or both ways.
 
-Kodi2Plex connects to your Kodi instance over [JSON-RPC](https://kodi.wiki/view/JSON-RPC_API), fetches the resolved list of TV shows from a smart playlist, and synchronizes them into a Plex collection. Fuzzy matching handles title differences between the two libraries — year suffixes, articles, punctuation, and naming variations are all normalized automatically.
+Typical use: each person in the household has a hand-picked "my shows" playlist in Kodi and wants the same list as a collection in Plex. With bidirectional sync, adding a show in either place adds it in the other, and removing it in either place removes it in the other.
 
 ## Features
 
-- **Full sync** — adds missing shows and removes stale ones from the collection
-- **Kodi JSON-RPC** — fetches the resolved smart playlist directly from Kodi over HTTP
-- **Multi-library** — searches across multiple Plex TV show libraries
-- **Fuzzy matching** — normalizes articles, punctuation, year suffixes, and ampersands for reliable matching
-- **Guarded matching** — prevents false positives from short substring matches
-- **Title overrides** — manually map titles that fuzzy matching can't resolve
-- **Interactive mode** — interactively create overrides for unmatched shows, saved to config
-- **Dry run mode** — preview all changes before applying
-- **Configurable threshold** — tune fuzzy match sensitivity per environment
-- **Logging** — color-coded console output with optional log file
-- **Pushover notifications** — optional push notifications when changes are made
-- **No extra network dependencies** — Pushover and Kodi JSON-RPC use Python's built-in `urllib`
+- **Several playlists**: each sync pairs one Kodi playlist with one Plex collection
+- **One way or both ways**: `kodi_to_plex` (Kodi is the source of truth) or `both`
+- **Reliable matching**: uses IMDb / TMDB / TVDB IDs first, then title overrides, then guarded fuzzy title matching
+- **Deleted shows recognised**: shows that Kodi still lists but that have no episodes left are reported as deleted, not as "not found"
+- **Safe edits**: the Kodi playlist file is validated and backed up before every change; large removals are blocked unless you pass `--force`
+- **Run history**: every sync is recorded and can be reviewed with `--history`
+- **Multi-library**: searches across several Plex TV libraries
+- **Interactive mode**: pick the right Plex show for titles that cannot be matched; saved as overrides
+- **Dry run**: preview everything before changing anything
+- **Pushover notifications**: optional push message when something changed or a sync failed
 
 ## How It Works
 
-1. Connects to Kodi via JSON-RPC and fetches the smart playlist (playlist rules are evaluated by Kodi)
-2. Connects to Plex and retrieves all shows from the configured libraries
-3. Checks title overrides first (exact match), then falls back to fuzzy matching
-4. Compares matched shows against the existing Plex collection
-5. Adds missing shows and removes stale ones (full sync)
-6. Optionally sends a Pushover notification with the changes
+For every configured sync, on each run:
+
+1. Kodi is asked (over [JSON-RPC](https://kodi.wiki/view/JSON-RPC_API)) which shows the smart playlist contains. Kodi evaluates the playlist rules, so this always matches what you see in Kodi.
+2. Every show is matched to a Plex show in the configured libraries.
+3. The current members of the Plex collection are read.
+4. Differences are applied:
+   - **`kodi_to_plex`**: missing shows are added to the collection, shows not in the playlist are removed from it.
+   - **`both`**: the script compares both lists with the membership both sides agreed on after the previous run (the *state*). Something new on one side is added to the other; something taken off one side is removed from the other. Changes for Kodi are written into the playlist's `.xsp` file.
+5. The result is recorded in the run history, and optionally sent as a Pushover notification.
 
 ## Requirements
 
 - Python 3.10+
 - A Kodi instance with the [web interface enabled](#enabling-kodis-web-interface)
 - A Plex server with a valid [Plex token](#finding-your-plex-token)
+- For `both` direction: file access to Kodi's playlist folder from the machine running Kodi2Plex (for example a local folder that Kodi reads through path substitution, or a mapped share)
 - Dependencies: [`plexapi`](https://github.com/pkkid/python-plexapi), [`thefuzz`](https://github.com/seatgeek/thefuzz)
 
 ## Installation
@@ -55,15 +57,15 @@ pip install -r requirements.txt
    cp config.json.example config.json
    ```
 
-2. Edit `config.json` with your Kodi and Plex connection details.
+2. Edit `config.json`: Kodi and Plex connection details, and one entry under `syncs` per playlist.
 
-3. Preview the sync (no changes made):
+3. Preview (nothing is changed in Kodi, Plex or the state files):
 
    ```bash
    python kodi2plex.py --dry-run
    ```
 
-4. Interactively resolve any unmatched titles:
+4. Resolve any titles that could not be matched:
 
    ```bash
    python kodi2plex.py --interactive --dry-run
@@ -79,77 +81,128 @@ pip install -r requirements.txt
 
 All settings are stored in `config.json`. Copy `config.json.example` to get started.
 
-| Setting           | Type       | Description                                         | Default  |
-|-------------------|------------|-----------------------------------------------------|----------|
-| `kodi`            | `object`   | Kodi connection settings ([details](#kodi-settings)) | —       |
-| `plex_url`        | `string`   | Plex server URL                                     | —        |
-| `plex_token`      | `string`   | Plex authentication token                           | —        |
-| `library_names`   | `string[]` | Plex TV show library names to search                | —        |
-| `collection_name` | `string`   | Collection name (`null` = use playlist name)        | `null`   |
-| `log_file`        | `string`   | Log file path (`null` = console only)               | `null`   |
-| `fuzzy_threshold` | `int`      | Minimum fuzzy match score, 0–100                    | `80`     |
-| `dry_run`         | `bool`     | Preview mode — no changes made to Plex              | `false`  |
-| `pushover`        | `object`   | Pushover notification settings ([details](#pushover-notifications)) | `null` |
-| `title_overrides` | `object`   | Manual Kodi → Plex title mappings ([details](#title-overrides)) | `{}` |
+| Setting           | Type       | Description                                                          | Default  |
+|-------------------|------------|----------------------------------------------------------------------|----------|
+| `kodi`            | `object`   | Kodi connection settings ([details](#kodi-settings))                 | (none)   |
+| `plex_url`        | `string`   | Plex server URL                                                      | (none)   |
+| `plex_token`      | `string`   | Plex authentication token                                            | (none)   |
+| `library_names`   | `string[]` | Plex TV show library names to search                                 | (none)   |
+| `syncs`           | `object[]` | Playlist / collection pairs ([details](#syncs))                      | (none)   |
+| `log_file`        | `string`   | Log file path (`null` = console only), rotated at 1 MB, 5 kept        | `null`   |
+| `state_dir`       | `string`   | Folder for state, playlist backups and history                       | `state`  |
+| `fuzzy_threshold` | `int`      | Minimum fuzzy match score, 0 to 100                                  | `80`     |
+| `dry_run`         | `bool`     | Preview mode: nothing is changed                                     | `false`  |
+| `pushover`        | `object`   | Pushover notification settings ([details](#pushover-notifications))  | `null`   |
+| `title_overrides` | `object`   | Manual Kodi to Plex title mappings ([details](#title-overrides))     | `{}`     |
+
+Relative paths in `log_file` and `state_dir` are resolved against the folder that holds the config file, not the current working directory. This matters for scheduled tasks, which often start in a system folder.
 
 ### Kodi Settings
 
 ```json
 "kodi": {
     "url": "http://kodi.local:8080",
-    "playlist": "TV Shows",
     "username": null,
-    "password": null
+    "password": null,
+    "playlist_dir": "D:\\Kodi\\userdata\\playlists\\video"
 }
 ```
 
-| Setting    | Description                                           |
-|------------|-------------------------------------------------------|
-| `url`      | Kodi web interface URL (default port: 8080)           |
-| `playlist` | Name of the Smart Playlist (without `.xsp` extension) |
-| `username` | HTTP username (`null` if no authentication)           |
-| `password` | HTTP password (`null` if no authentication)           |
+| Setting        | Description                                                                 |
+|----------------|-----------------------------------------------------------------------------|
+| `url`          | Kodi web interface URL (default port: 8080)                                 |
+| `username`     | HTTP username (`null` if no authentication)                                 |
+| `password`     | HTTP password (`null` if no authentication)                                 |
+| `playlist_dir` | Folder with the `.xsp` files, as seen from this machine. Required for `both`; optional for `kodi_to_plex` (see below) |
 
-The script uses Kodi's `Files.GetDirectory` JSON-RPC method to fetch the resolved list of shows from the smart playlist. This means the playlist rules are evaluated by Kodi itself — you always get the same results as you see in Kodi.
+When `playlist_dir` is set, titles listed in the playlist file that Kodi's library does not contain (for example a show Kodi has not scanned yet) are matched to Plex by exact title, so they stay in the collection. Without it, only what Kodi returns is used.
 
 #### Enabling Kodi's Web Interface
 
-1. Go to **Settings** → **Services** → **Control**
+1. Go to **Settings** > **Services** > **Control**
 2. Enable **Allow remote control via HTTP**
 3. Set a port (default: 8080)
 4. Optionally set a username and password
 
-### Multi-Library Support
-
-Search across multiple Plex libraries by listing them in the config:
+### Syncs
 
 ```json
-"library_names": ["TV Shows - EN", "TV Shows - NL"]
+"syncs": [
+    { "playlist": "TV Shows - Alice", "collection": "Alice", "direction": "both" },
+    { "playlist": "TV Shows - Bob",   "collection": "Bob",   "direction": "kodi_to_plex" }
+]
 ```
 
-Shows are aggregated from all libraries and matched against the playlist. Collections are managed within each library where the matched shows reside.
+| Setting      | Description                                                                  | Default          |
+|--------------|------------------------------------------------------------------------------|------------------|
+| `playlist`   | Kodi smart playlist name, without `.xsp`                                     | (required)       |
+| `collection` | Plex collection name                                                         | playlist name    |
+| `direction`  | `kodi_to_plex` or `both`                                                     | `kodi_to_plex`   |
 
-For backwards compatibility, a single string via `"library_name": "TV Shows"` also works.
+The older single-playlist layout (`kodi.playlist` plus `collection_name`) still works and is treated as one `kodi_to_plex` sync.
+
+Note that a Plex collection belongs to a library, not to a user: every Plex user who can see the library can see the collection. Only the Plex admin can change collections in Plex; other household members change their list in Kodi, and bidirectional sync carries that to Plex.
+
+### Bidirectional Sync
+
+With `"direction": "both"`:
+
+- **Adding** a show to the Plex collection adds its Kodi title as a `<value>` line in the playlist's `title is` rule (marked with `<!-- Added by Kodi2Plex -->`). Adding it in Kodi adds it to the collection.
+- **Removing** a show on one side removes it on the other.
+- **First run**: there is no state yet, so both lists are merged and nothing is removed.
+- **A show that disappears from a library** (deleted from disk, or no longer in Plex) is not treated as a removal by the user. Only taking a show off the list counts.
+- **The playlist must have a `title is` rule.** Only `<value>` lines inside that rule are added or removed; other rules, comments and formatting are left as they are.
+
+What the script cannot do in Kodi, and reports instead under *Kept in Kodi (cannot remove)*:
+
+- A show included by **another rule** (for example a "path contains" rule that includes a whole folder) cannot be removed by editing the title list.
+- Kodi matches **by title**. When two shows share a title (an original and its remake), they can only be in the playlist together. Removing one of them in Plex while the other stays is reported and not applied.
+
+A show added in Plex that **Kodi's library does not have** is reported under *Not in Kodi library* and retried on every run.
+
+Before each change the playlist file is checked to still be valid XML, the previous version is copied to `state/backups/` (the last 20 per playlist are kept), and the new version replaces the old one in a single step.
+
+#### Removal Guard
+
+If a sync would remove more than 5 shows **and** more than half of the list from either side, it stops without changing anything and reports an error. This protects against a misconfigured playlist or a deleted collection wiping the other side. If the removal is intended, run once with `--force`.
+
+### Run History
+
+Every sync, including dry runs and failures, appends one JSON line to `state/history.jsonl` with the time (UTC), the outcome and the lists of shows added, removed, deleted, not found, and so on. To review recent runs:
+
+```bash
+python kodi2plex.py --history        # last 20 syncs
+python kodi2plex.py --history 100    # last 100
+```
+
+The reported categories:
+
+| Category                          | Meaning                                                                                        |
+|-----------------------------------|------------------------------------------------------------------------------------------------|
+| Plex + / Plex -                   | Added to / removed from the Plex collection                                                    |
+| Kodi + / Kodi -                   | Added to / removed from the Kodi playlist file                                                 |
+| Deleted (0 episodes in Kodi)      | Kodi still has a library entry, but no episodes. Usually deleted from disk; running *Clean library* in Kodi removes such entries when the folder is gone |
+| Not in Plex                       | Kodi has the show with episodes, but no Plex show matched. Use `--interactive` or `title_overrides` |
+| Not in Kodi library               | Listed in the playlist or collection, but Kodi's library has no such show                      |
+| Kept in Kodi (cannot remove)      | See [Bidirectional Sync](#bidirectional-sync)                                                  |
+| Dead playlist entries             | Titles in the playlist file that neither Kodi nor Plex has                                     |
 
 ### Title Overrides
 
-When fuzzy matching can't find a show — for example because the names are too different — you can manually map Kodi playlist titles to their exact Plex titles:
+When matching cannot find a show, map the Kodi title to the exact Plex title:
 
 ```json
 "title_overrides": {
     "Clarkson's Farm": "Clarkson's Farm (2021)",
-    "The Great": "The Great (2020)",
-    "James May: Our Man in…": "James May: Our Man In..."
+    "The Great": "The Great (2020)"
 }
 ```
 
-The left side is the title as it appears in Kodi. The right side must be the **exact title** as shown in your Plex library. Overrides bypass fuzzy matching entirely — if the Plex title doesn't exist, it's reported as not found.
+The left side is the title as it appears in Kodi; the right side must be the exact Plex title (case-insensitive). Overrides apply to every sync and take precedence over ID and fuzzy matching. If the Plex title does not exist, the show is reported as not in Plex.
 
-The easiest way to build overrides is with [interactive mode](#interactive-mode) (`--interactive`), which lets you pick from candidates and saves them to your config automatically.
+The easiest way to build overrides is [interactive mode](#interactive-mode).
 
 ### Pushover Notifications
-
-Get push notifications on your phone when the collection changes.
 
 ```json
 "pushover": {
@@ -158,259 +211,169 @@ Get push notifications on your phone when the collection changes.
 }
 ```
 
-Set to `null` to disable notifications.
+Set to `null` to disable. One message per run, covering every sync, is sent when shows were added or removed on either side or when a sync failed. Dry runs never notify. Failures to send are logged but do not break the sync.
 
-Notification behavior:
-
-- Only sent when shows are actually added or removed
-- Skipped during dry runs
-- Includes which shows were added, removed, and not found in Plex
-- Failures to send are logged but don't break the sync
-
-To get your keys:
-
-1. Sign up or log in at [pushover.net](https://pushover.net/)
-2. Your **User Key** is on the main dashboard
-3. Go to **Your Applications** → **Create an Application/API Token** to get your **App Token**
+To get your keys: sign in at [pushover.net](https://pushover.net/); the **User Key** is on the dashboard, and **Your Applications** > **Create an Application/API Token** gives the **App Token**.
 
 ### Finding Your Plex Token
 
 1. Open Plex Web and browse to any media item
-2. Click **Get Info** → **View XML**
-3. The URL will contain `X-Plex-Token=xxxx` — that's your token
+2. Click **Get Info** > **View XML**
+3. The URL will contain `X-Plex-Token=xxxx`: that is your token
 
 ## Usage
 
 ```
-usage: kodi2plex.py [-h] [-c CONFIG] [-n COLLECTION_NAME] [--dry-run]
-                    [-i] [--log LOG]
-
-Kodi2Plex — Sync a Kodi Smart Playlist to a Plex Collection.
+usage: kodi2plex.py [-h] [-c CONFIG] [-n COLLECTION_NAME] [-s NAME] [--dry-run]
+                    [--force] [-i] [--history [N]] [--log LOG]
 
 options:
-  -h, --help            show this help message and exit
   -c, --config CONFIG   Path to JSON config file (default: config.json)
   -n, --collection-name COLLECTION_NAME
-                        Collection name (overrides config and playlist name)
-  --dry-run             Preview changes without modifying Plex
+                        Collection name (only with a single configured sync)
+  -s, --sync NAME       Only run the sync(s) with this collection or playlist name (repeatable)
+  --dry-run             Preview changes without modifying Plex, Kodi or the state files
+  --force               Allow large removals that the safety guard would otherwise block
   -i, --interactive     Interactively create title overrides for unmatched shows
+  --history [N]         Show the last N recorded syncs (default 20) and exit
   --log LOG             Log file path (overrides config)
 ```
 
-All CLI arguments override their `config.json` equivalents.
+The exit code is `1` when any sync failed, so a scheduler can flag the run.
 
 ### Examples
 
 ```bash
-# Run with config.json in the current directory
+# Run every configured sync
 python kodi2plex.py
+
+# Preview only one of them
+python kodi2plex.py --sync Alice --dry-run
+
+# Review what recent runs did
+python kodi2plex.py --history
 
 # Specify a different config file
 python kodi2plex.py -c /path/to/config.json
-
-# Override collection name
-python kodi2plex.py -n "My TV Shows"
-
-# Dry run — preview changes without modifying Plex
-python kodi2plex.py --dry-run
-
-# Interactive — create overrides for unmatched shows
-python kodi2plex.py --interactive
-
-# Interactive dry run — build overrides without touching Plex
-python kodi2plex.py --interactive --dry-run
-
-# Enable log file
-python kodi2plex.py --log sync.log
 ```
 
 ### Interactive Mode
 
-Run with `--interactive` (or `-i`) to create title overrides for shows that fuzzy matching can't resolve. After the matching phase, the script presents each unmatched title with its top 5 fuzzy candidates:
+Run with `--interactive` (or `-i`) to resolve titles that could not be matched. Each one is shown with its top 5 fuzzy candidates:
 
 ```
-============================================================
-  Interactive Override Builder
-============================================================
-  9 unmatched title(s) to resolve
-  For each title, pick a number, type a Plex title,
-  press Enter to skip, or type 'q' to stop.
-============================================================
-
-  [1/9] 'Clarkson's Farm'
+  [1/2] 'Clarkson's Farm'
 
     1. Clarkson's Farm (2021) (67%)
     2. Clark (58%)
-    3. Clarissa Explains It All (42%)
-    4. Charmed (38%)
-    5. Chicago Fire (35%)
+    ...
 
   Pick [1-5], type exact Plex title, Enter=skip, q=quit: 1
   ✓ 'Clarkson's Farm' → 'Clarkson's Farm (2021)'
 ```
 
-For each title you can:
-
-- **Pick a number** (1–5) to select from the candidates
-- **Type an exact Plex title** if the correct match isn't in the list
-- **Press Enter** to skip
-- **Type `q`** to stop resolving and continue with the sync
-
-New mappings are automatically saved to `title_overrides` in your config file and applied immediately to the current sync run. This means the next scheduled run will use them without needing `--interactive` again.
-
-Combine with `--dry-run` to build overrides without modifying your Plex collection — the recommended workflow for first-time setup:
-
-```bash
-python kodi2plex.py --interactive --dry-run
-```
+Pick a number, type an exact Plex title, press Enter to skip, or type `q` to stop. New mappings are saved to `title_overrides` and used right away. Shows that are deleted in Kodi (0 episodes) are not offered.
 
 ## Automation
 
 ### Windows Task Scheduler
 
-To run Kodi2Plex on a schedule, create a PowerShell script like `Register-Kodi2Plex.ps1`:
-
 ```powershell
 #Requires -RunAsAdministrator
 
-$TaskName = "Kodi2Plex"
-$ScriptDir = "C:\GitHub\Kodi2Plex"
+$ScriptDir = "C:\path\to\Kodi2Plex"
 
 $Action = New-ScheduledTaskAction `
     -Execute "python" `
-    -Argument "kodi2plex.py --log sync.log" `
+    -Argument "`"$ScriptDir\kodi2plex.py`" -c `"$ScriptDir\config.json`"" `
     -WorkingDirectory $ScriptDir
 
-$Trigger = New-ScheduledTaskTrigger `
-    -Once `
-    -At (Get-Date).Date `
-    -RepetitionInterval (New-TimeSpan -Hours 6)
+$Trigger = New-ScheduledTaskTrigger -Daily -At 12:00
 
-$Settings = New-ScheduledTaskSettingsSet `
-    -StartWhenAvailable `
-    -DontStopIfGoingOnBatteries `
-    -AllowStartIfOnBatteries
+$Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable
 
 Register-ScheduledTask `
-    -TaskName $TaskName `
+    -TaskName "Kodi2Plex" `
     -Action $Action `
     -Trigger $Trigger `
     -Settings $Settings `
-    -Description "Sync Kodi Smart Playlist to Plex Collection every 6 hours"
+    -Description "Sync Kodi Smart Playlists with Plex Collections"
 ```
 
-Run with administrator privileges. The `-StartWhenAvailable` flag ensures missed runs (e.g. if the machine was off) catch up on next boot.
+Set `log_file` in the config to keep a log of scheduled runs; `--history` works either way.
 
 ### Linux (cron)
 
 ```bash
-# Run every 6 hours
-0 */6 * * * cd /path/to/Kodi2Plex && python kodi2plex.py --log sync.log
+0 */6 * * * cd /path/to/Kodi2Plex && python kodi2plex.py
 ```
 
 ## Matching Logic
 
-Titles are normalized before fuzzy comparison:
+Each Kodi show is matched in this order:
 
-1. Lowercased
-2. `&` and `&amp;` replaced with `and`
-3. Leading articles stripped (`The`, `A`, `An`)
-4. Year suffixes removed — e.g. `(2014)`, `(2024)`
-5. Punctuation removed
-6. Whitespace collapsed
+1. **Title override** (exact Plex title from `title_overrides`)
+2. **External ID**: the IMDb, TMDB or TVDB ID Kodi has for the show, compared with the IDs Plex has. This is exact and distinguishes remakes and same-named shows.
+3. **Fuzzy title match**, used when no ID matches. Plex shows that are provably different are skipped first: a different ID from the same provider, or a year more than one apart.
 
-Three fuzzy strategies are evaluated per candidate (best score wins):
+For fuzzy matching, titles are normalized: lowercased, `&` replaced with `and`, leading `The` / `A` / `An` removed, a trailing `(year)` removed, punctuation removed, whitespace collapsed. Three strategies are scored and the best wins:
 
-| Strategy            | Use Case                          | Guard                              |
-|---------------------|-----------------------------------|------------------------------------|
-| `fuzz.ratio`        | Straight character comparison     | Always used                        |
-| `fuzz.token_sort_ratio` | Word-order independent        | Always used                        |
-| `fuzz.partial_ratio`    | Substring matching            | Only when title lengths are within 2× |
+| Strategy                | Use case                      | Guard                                   |
+|-------------------------|-------------------------------|-----------------------------------------|
+| `fuzz.ratio`            | Straight character comparison | Always used                             |
+| `fuzz.token_sort_ratio` | Word-order independent        | Always used                             |
+| `fuzz.partial_ratio`    | Substring matching            | Only when title lengths are within 2x   |
 
-A match requires **both**:
-
-- The best combined score meets the configured `fuzzy_threshold`
-- The basic `fuzz.ratio` score is at least **70** (prevents spurious partial matches)
-
-When candidates tie on combined score, the basic `ratio` is used as a tiebreaker — ensuring an exact title match always wins over a substring match.
-
-### Why Some Titles Don't Match
-
-Fuzzy matching works well when titles are similar, but some shows have names that are too short or too generic:
-
-| Kodi Title | Plex Title | Issue |
-|------------|------------|-------|
-| `The Great` | `The Great (2020)` | After normalization, "great" is too short for a reliable fuzzy match |
-| `The Gold` | `The Gold (2023)` | Same — "gold" matches many other titles above threshold |
-| `Clarkson's Farm` | `Clarkson's Farm (2021)` | Apostrophe + year suffix creates enough distance to drop below threshold |
-
-These are exactly the cases `title_overrides` and `--interactive` mode are designed for.
+A fuzzy match needs the best score to reach `fuzzy_threshold` **and** a basic `fuzz.ratio` of at least 70. On a tie, the higher basic ratio wins.
 
 ## Example Output
 
 ```
 ============================================================
-  Kodi2Plex — Sync Smart Playlist → Plex Collection
+  TV Shows - Alice  <->  Plex collection 'Alice'
 ============================================================
-Fetching playlist 'TV Shows' from Kodi...
-Playlist:    TV Shows
-Shows:       52
-Collection:  My Collection
-Libraries:   TV Shows - EN, TV Shows - NL
-Threshold:   80%
-Mode:        *** DRY RUN ***
-------------------------------------------------------------
-Connecting to Plex at http://plex.local:32400...
-Library 'TV Shows - EN' contains 303 shows
-Library 'TV Shows - NL' contains 2 shows
-Total across all libraries: 305 shows
-------------------------------------------------------------
 Matching playlist titles to Plex libraries...
-  ✓ 'Acapulco' → 'Acapulco (2021)' (100%)
-  ✓ 'Arcane' (100%)
-  ✓ 'Barry' (100%)
-  ✓ 'Castlevania' (100%)
-  ✓ 'Castlevania: Nocturne' (100%)
-  ✓ 'Clarkson's Farm' → 'Clarkson's Farm (2021)' (override)
-  ✓ 'Cosmos' → 'Cosmos (2014)' (100%)
-  ✓ 'Mr. & Mrs. Smith' → 'Mr. & Mrs. Smith (2024)' (100%)
-  ✗ 'The Marvelous Mrs. Maisel' — no match (best score: 56%)
-  ✓ 'Workin' Moms' (100%)
+  ✓ 'Acapulco' → 'Acapulco (2021)' (id)
+  ✓ 'Arcane' (id)
+  ✗ 'DuckTales' — no match (best score: 0%)
   ...
-Matched 48/52 titles
+Matched 47 shows; 11 deleted, 2 not in Plex
 ------------------------------------------------------------
-No shows to add.
-No shows to remove.
+  Plex + Avatar: The Last Airbender (2024)
+  Kodi + Breeders
+Updated TV Shows - Alice.xsp (backup: TV Shows - Alice.20261230T120000Z.xsp)
 
 ============================================================
-  [DRY RUN] Sync Summary
+  Sync Summary
 ============================================================
-  Playlist titles:       52
-  Plex library size:     305
-  Already in collection: 48
-  Added:                 0
-  Removed:               0
-  Not found in Plex:     4
-    • The Legend of Korra
-    • The Marvelous Mrs. Maisel
-    • Voltron: Legendary Defender
-    • WondLa
+  Alice (both): success
+    Playlist: 59  Collection: 47  In sync: 46
+    Plex + (1): Avatar: The Last Airbender (2024)
+    Kodi + (1): Breeders
+    Deleted (0 episodes in Kodi) (11): Silicon Valley, Space Force, ...
+    Not in Plex (2): DuckTales (1987), The Holiday Movies That Made Us (2020)
 ============================================================
 ```
 
 ## Troubleshooting
 
-**"No shows found in Kodi playlist"** — Check that the playlist name in your config matches exactly (without `.xsp` extension) and that the Kodi library is populated. You can test with: `curl -s -X POST -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"Files.GetDirectory","params":{"directory":"special://profile/playlists/video/TV Shows.xsp","media":"video"}}' http://kodi.local:8080/jsonrpc`
+**A show keeps showing up under "Deleted (0 episodes in Kodi)"**: Kodi still has a library entry for it. Run *Clean library* in Kodi. If the show's folder still exists (for example with only artwork or `tvshow.nfo` left), delete the folder first. You can also remove the title from the playlist.
 
-**Connection refused on Kodi** — Ensure the web interface is enabled in Kodi under Settings → Services → Control → Allow remote control via HTTP.
+**"Not in Plex" for a show you do have in Plex**: the show may be in a Plex library that is not listed in `library_names`, or the IDs and titles differ too much. Add the library, or use `--interactive`.
 
-**HTTP 401 from Kodi** — Kodi has authentication enabled. Add `username` and `password` to the `kodi` section of your config.
+**"Refusing to remove N of M shows"**: the removal guard stopped the sync. Check both the playlist and the collection (was the collection deleted or renamed?). If the removal is intended, run once with `--force`.
 
-**Shows in Plex not matching** — Check the exact title in Plex (including year suffixes). Lower the `fuzzy_threshold` to see if matches appear, or use `--interactive` to create overrides. A threshold of 80 works well in practice.
+**A removal in Plex comes back, or "Kept in Kodi (cannot remove)"**: the show is included by another playlist rule or shares its title with another show in the playlist. Change the playlist in Kodi instead.
 
-**Override target not found** — The right side of a `title_overrides` entry must exactly match the Plex title (case-insensitive). Check for year suffixes and punctuation differences.
+**"No shows found in Kodi playlist"**: check the playlist name (without `.xsp`) and that Kodi is running with its library populated. The sync stops rather than treating an empty answer as "remove everything".
 
-**Pushover notifications not arriving** — Verify your `user_key` and `app_token` at [pushover.net](https://pushover.net/). Check the log file for error messages. Notifications are only sent on real runs (not dry runs) with actual changes.
+**"direction 'both' needs kodi.playlist_dir"** or **"Playlist file not found"**: set `kodi.playlist_dir` to the folder holding the `.xsp` files, as reachable from this machine.
+
+**"no <rule field="title" operator="is"> found"**: bidirectional sync edits only a `title is` rule. Add one to the playlist (in Kodi's playlist editor, a rule *Title is* with any show).
+
+**Connection refused / HTTP 401 from Kodi**: enable the web interface (Settings > Services > Control), and set `username` / `password` if Kodi asks for authentication.
+
+**Undoing a playlist change**: copy the wanted version from `state/backups/` back over the `.xsp` file. Delete the sync's file in `state/` as well, so the next run starts fresh (merge only, no removals).
 
 ## License
 
